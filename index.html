@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>1942 飛行大戰 | 能量彈挑戰版</title>
+    <style>
+        :root {
+            --primary-color: #f1c40f;
+            --danger-color: #e74c3c;
+            --text-color: #ffffff;
+            --bg-dark: rgba(0, 0, 0, 0.7);
+            --font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        body {
+            margin: 0; padding: 0;
+            background-color: #1a1a1a;
+            color: var(--text-color);
+            font-family: var(--font-family);
+            overflow: hidden;
+            display: flex; justify-content: center; align-items: center;
+            height: 100vh;
+        }
+
+        #game-container {
+            position: relative;
+            width: 600px; height: 800px;
+            max-width: 100vw; max-height: 100vh;
+            box-shadow: 0 0 50px rgba(0, 0, 0, 0.5);
+            background: #001f3f;
+            border: 4px solid #333;
+        }
+
+        #game-canvas { display: block; width: 100%; height: 100%; }
+
+        #hud {
+            position: absolute; top: 20px; left: 20px; right: 20px;
+            display: flex; justify-content: space-between;
+            pointer-events: none; z-index: 10;
+        }
+
+        .hud-item {
+            background: var(--bg-dark);
+            padding: 8px 15px; border-radius: 5px;
+            border-left: 4px solid var(--primary-color);
+            backdrop-filter: blur(5px);
+        }
+
+        .label { font-size: 12px; font-weight: bold; color: var(--primary-color); margin-right: 5px; }
+        #score-value, #level-value { font-size: 18px; font-weight: bold; }
+        #lives-container { display: inline-flex; gap: 4px; }
+        .life-icon { width: 15px; height: 15px; background-color: var(--danger-color); border-radius: 50%; box-shadow: 0 0 5px var(--danger-color); }
+
+        .overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0, 0, 0, 0.85);
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            z-index: 20; text-align: center;
+        }
+
+        .hidden { display: none !important; }
+        h1 { font-size: 3rem; margin-bottom: 0.5rem; color: var(--primary-color); text-shadow: 0 0 20px var(--primary-color); }
+        button { background: transparent; border: 2px solid var(--primary-color); color: var(--primary-color); padding: 12px 30px; font-size: 1.2rem; font-weight: bold; cursor: pointer; text-transform: uppercase; }
+        button:hover { background: var(--primary-color); color: #000; }
+    </style>
+</head>
+<body>
+    <div id="game-container">
+        <canvas id="game-canvas"></canvas>
+        <div id="hud">
+            <div class="hud-item"><span class="label">SCORE:</span><span id="score-value">0</span></div>
+            <div class="hud-item"><span class="label">LIVES:</span><div id="lives-container"></div></div>
+            <div class="hud-item"><span class="label">LEVEL:</span><span id="level-value">1</span></div>
+        </div>
+        <div id="game-over" class="overlay hidden">
+            <h1>任務失敗</h1>
+            <p>最終得分: <span id="final-score">0</span></p>
+            <button id="restart-button">重新啟動</button>
+        </div>
+        <div id="game-success" class="overlay hidden">
+            <h1>恭喜通關！</h1>
+            <p>你已成功通過所有關卡</p>
+            <p>最終得分: <span id="success-score">0</span></p>
+            <button id="win-restart-button">再次挑戰</button>
+        </div>
+    </div>
+
+    <script>
+        const CONFIG = {
+            CANVAS_WIDTH: 600, CANVAS_HEIGHT: 800,
+            PLAYER_SPEED: 6, PLAYER_FIRE_RATE: 180,
+            BULLET_SPEED: 10, ENEMY_SPAWN_RATE: 1200,
+            PARTICLE_COUNT: 15, INITIAL_LIVES: 3, LEVEL_UP_SCORE: 1000,
+            COLORS: { PLAYER: '#3498db', BULLET: '#f1c40f', SPACE: '#000b2e', PLANET: '#8e44ad' }
+        };
+
+        const Utils = {
+            randomRange(min, max) { return Math.random() * (max - min) + min; },
+            checkCollision(rect1, rect2) {
+                return rect1.x < rect2.x + rect2.width && rect1.x + rect1.width > rect2.x &&
+                       rect1.y < rect2.y + rect2.height && rect1.y + rect1.height > rect2.y;
+            }
+        };
+
+        class Entity {
+            constructor(x, y, width, height, color) {
+                this.x = x; this.y = y; this.width = width; this.height = height;
+                this.color = color; this.toRemove = false;
+            }
+            draw(ctx) { ctx.fillStyle = this.color; ctx.fillRect(this.x, this.y, this.width, this.height); }
+            update(dt) {}
+        }
+
+        class Player extends Entity {
+            constructor(x, y) { super(x, y, 40, 40, CONFIG.COLORS.PLAYER); this.speed = CONFIG.PLAYER_SPEED; }
+            draw(ctx) {
+                ctx.save(); ctx.translate(this.x + this.width / 2, this.y + this.height / 2);
+                ctx.fillStyle = this.color;
+                ctx.fillRect(-5, -20, 10, 40); ctx.fillRect(-20, -5, 40, 10);
+                ctx.fillRect(-20, -15, 6, 30); ctx.fillRect(14, -15, 6, 30);
+                ctx.fillStyle = '#fff'; ctx.fillRect(-2, -10, 4, 8);
+                ctx.restore();
+            }
+            update(keys, dt) {
+                const moveAmount = this.speed * (dt / 16.67);
+                if (keys['ArrowUp'] || keys['w']) this.y -= moveAmount;
+                if (keys['ArrowDown'] || keys['s']) this.y += moveAmount;
+                if (keys['ArrowLeft'] || keys['a']) this.x -= moveAmount;
+                if (keys['ArrowRight'] || keys['d']) this.x += moveAmount;
+                this.x = Math.max(0, Math.min(CONFIG.CANVAS_WIDTH - this.width, this.x));
+                this.y = Math.max(0, Math.min(CONFIG.CANVAS_HEIGHT - this.height, this.y));
+            }
+        }
+
+        class Enemy extends Entity {
+            constructor(x, y, level) {
+                let size = 30;
+                let color = '#e74c3c'; 
+                let speed = 3.5;
+                let health = 1;
+                let isDodging = false;
+                let isCrazy = false;
+                let type = 'normal';
+                
+                if (level === 2) { color = '#2ecc71'; speed = 5; }
+                if (level === 3) { color = '#f39c12'; size = 50; speed = 3; }
+                if (level === 4) { color = '#9b59b6'; speed = 4.5; isDodging = true; }
+                if (level === 5) { color = '#1abc9c'; speed = 7; isCrazy = true; }
+                if (level === 6) { color = '#e67e22'; size = 40; speed = 4; type = 'spinner'; }
+                if (level === 7) { color = '#39ff14'; size = 20; speed = 9; type = 'phantom'; }
+                if (level === 8) { color = '#d35400'; size = 70; speed = 1.5; type = 'tank'; }
+                if (level === 9) { color = '#bdc3c7'; size = 35; speed = 5; type = 'teleport'; }
+                if (level >= 10) { color = '#c0392b'; size = 60; speed = 2; type = 'boss_part'; }
+
+                super(x, y, size, size, color);
+                
+                this.level = level;
+                this.speed = speed;
+                this.health = health;
+                this.isDodging = isDodging;
+                this.isCrazy = isCrazy;
+                this.type = type;
+                this.points = 100;
+                this.angle = 0;
+                this.timer = 0;
+            }
+
+            draw(ctx) {
+                ctx.save(); ctx.translate(this.x + this.width / 2, this.y + this.height / 2);
+                
+                // 保留特殊行為的視覺效果
+                if (this.type === 'spinner') ctx.rotate(this.timer);
+                if (this.type === 'phantom') ctx.globalAlpha = 0.3 + Math.abs(Math.sin(this.timer * 5)) * 0.7;
+                
+                ctx.fillStyle = this.color;
+                ctx.shadowBlur = 15;
+                ctx.shadowColor = this.color;
+                
+                const w = this.width * 0.7;
+                const h = this.height;
+                
+                // 彈頭主體 (中段)
+                ctx.fillRect(-w/2, -h/2, w, h * 0.7);
+                
+                // 彈頭尖端 (下方的三角形，因為向下掉落)
+                ctx.beginPath();
+                ctx.moveTo(-w/2, h * 0.2);
+                ctx.lineTo(0, h / 2);
+                ctx.lineTo(w/2, h * 0.2);
+                ctx.fill();
+                
+                // 兩側尾翼 (上方)
+                ctx.beginPath();
+                ctx.moveTo(-w/2, -h/2);
+                ctx.lineTo(-w * 0.8, -h/2);
+                ctx.lineTo(-w/2, -h/4);
+                ctx.fill();
+                
+                ctx.beginPath();
+                ctx.moveTo(w/2, -h/2);
+                ctx.lineTo(w * 0.8, -h/2);
+                ctx.lineTo(w/2, -h/4);
+                ctx.fill();
+                
+                // 金屬高光
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+                ctx.fillRect(-w/6, -h/3, w/3, h/2);
+                
+                ctx.restore();
+            }
+
+            update(dt) {
+                const factor = (dt / 16.67);
+                this.timer += 0.05 * factor;
+                this.y += this.speed * factor;
+                
+                if (this.isDodging) {
+                    this.x += Math.sin(this.y / 50) * 4 * factor;
+                } else if (this.isCrazy) {
+                    this.angle += 0.1 * factor;
+                    this.x += Math.cos(this.angle) * 5 * factor;
+                } else if (this.type === 'spinner') {
+                    this.x += Math.sin(this.timer) * 3 * factor;
+                } else if (this.type === 'teleport') {
+                    if (Math.random() < 0.01) {
+                        this.x += (Math.random() - 0.5) * 200;
+                    }
+                } else {
+                    this.angle += 0.05 * factor;
+                    this.x += Math.sin(this.angle) * 1.2 * factor;
+                }
+
+                if (this.y > CONFIG.CANVAS_HEIGHT) this.toRemove = true;
+                this.x = Math.max(0, Math.min(CONFIG.CANVAS_WIDTH - this.width, this.x));
+            }
+        }
+
+        class Bullet extends Entity {
+            constructor(x, y, speedY, speedX = 0) {
+                super(x, y, 4, 12, CONFIG.COLORS.BULLET);
+                this.speedY = speedY; this.speedX = speedX;
+            }
+            draw(ctx) {
+                ctx.save(); ctx.fillStyle = this.color;
+                ctx.shadowBlur = 10; ctx.shadowColor = this.color;
+                if (this.speedX !== 0) {
+                    ctx.translate(this.x, this.y); ctx.rotate(Math.atan2(this.speedX, -this.speedY));
+                    ctx.fillRect(-this.width / 2, 0, this.width, this.height);
+                } else { ctx.fillRect(this.x - this.width / 2, this.y, this.width, this.height); }
+                ctx.restore();
+            }
+            update(dt) {
+                const factor = (dt / 16.67);
+                this.y += this.speedY * factor; this.x += this.speedX * factor;
+                if (this.y < -20 || this.y > CONFIG.CANVAS_HEIGHT + 20 || this.x < -20 || this.x > CONFIG.CANVAS_WIDTH + 20) this.toRemove = true;
+            }
+        }
+
+        class Particle extends Entity {
+            constructor(x, y, color) {
+                super(x, y, Utils.randomRange(2, 5), Utils.randomRange(2, 5), color);
+                this.vx = Utils.randomRange(-3, 3); this.vy = Utils.randomRange(-3, 3);
+                this.life = 1.0; this.decay = Utils.randomRange(0.01, 0.03);
+            }
+            draw(ctx) { ctx.globalAlpha = this.life; ctx.fillStyle = this.color; ctx.fillRect(this.x, this.y, this.width, this.height); ctx.globalAlpha = 1.0; }
+            update(dt) {
+                const factor = (dt / 16.67);
+                this.x += this.vx * factor; this.y += this.vy * factor;
+                this.life -= this.decay * factor; if (this.life <= 0) this.toRemove = true;
+            }
+        }
+
+        class Background {
+            constructor() {
+                this.planets = []; this.stars = [];
+                for(let i = 0; i < 3; i++) this.planets.push(this.createPlanet(Math.random() * CONFIG.CANVAS_HEIGHT));
+                for(let i = 0; i < 50; i++) this.stars.push(this.createStar(Math.random() * CONFIG.CANVAS_HEIGHT));
+            }
+            createPlanet(y = -100) { return { x: Math.random() * CONFIG.CANVAS_WIDTH, y: y, size: Utils.randomRange(30, 80), speed: 0.5, color: `hsl(${Math.random() * 360}, 50%, 40%)` }; }
+            createStar(y = -50) { return { x: Math.random() * CONFIG.CANVAS_WIDTH, y: y, size: Utils.randomRange(1, 3), speed: Utils.randomRange(1, 4), opacity: Utils.randomRange(0.3, 1.0) }; }
+            update() {
+                this.planets.forEach(p => { p.y += p.speed; if (p.y > CONFIG.CANVAS_HEIGHT + 100) Object.assign(p, this.createPlanet()); });
+                this.stars.forEach(s => { s.y += s.speed; if (s.y > CONFIG.CANVAS_HEIGHT + 50) Object.assign(s, this.createStar()); });
+            }
+            draw(ctx) {
+                ctx.fillStyle = CONFIG.COLORS.SPACE; ctx.fillRect(0, 0, CONFIG.CANVAS_WIDTH, CONFIG.CANVAS_HEIGHT);
+                ctx.fillStyle = '#fff';
+                this.stars.forEach(star => { ctx.globalAlpha = star.opacity; ctx.fillRect(star.x, star.y, star.size, star.size); });
+                ctx.globalAlpha = 1.0;
+                this.planets.forEach(planet => {
+                    ctx.save(); ctx.translate(planet.x, planet.y);
+                    const gradient = ctx.createRadialGradient(0, 0, planet.size * 0.2, 0, 0, planet.size);
+                    gradient.addColorStop(0, planet.color); gradient.addColorStop(1, '#000');
+                    ctx.fillStyle = gradient; ctx.beginPath(); ctx.arc(0, 0, planet.size, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+                });
+            }
+        }
+
+        class Game {
+            constructor(canvasId) {
+                this.canvas = document.getElementById(canvasId); this.ctx = this.canvas.getContext('2d');
+                this.canvas.width = CONFIG.CANVAS_WIDTH; this.canvas.height = CONFIG.CANVAS_HEIGHT;
+                this.background = new Background();
+                this.player = null; this.enemies = []; this.bullets = []; this.particles = [];
+                this.score = 0; this.lives = CONFIG.INITIAL_LIVES; this.level = 1;
+                this.isPlaying = false; this.isGameOver = false; this.isSuccess = false;
+                this.keys = {}; this.lastSpawnTime = 0; this.lastFireTime = 0;
+                this.shakeTime = 0; this.shakeIntensity = 0;
+                this.initEventListeners();
+            }
+            initEventListeners() {
+                window.addEventListener('keydown', (e) => { if ([' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'w', 'a', 's', 'd'].includes(e.key)) e.preventDefault(); this.keys[e.key] = true; });
+                window.addEventListener('keyup', (e) => this.keys[e.key] = false);
+            }
+            start() {
+                this.player = new Player(CONFIG.CANVAS_WIDTH / 2 - 20, CONFIG.CANVAS_HEIGHT - 100);
+                this.enemies = []; this.bullets = []; this.particles = [];
+                this.score = 0; this.lives = CONFIG.INITIAL_LIVES; this.level = 1;
+                this.isPlaying = true; this.isGameOver = false; this.isSuccess = false;
+                this.lastTime = performance.now(); this.updateHUD(); this.gameLoop();
+            }
+            triggerShake(intensity, duration) { this.shakeIntensity = intensity; this.shakeTime = duration; }
+            update(dt) {
+                if (!this.isPlaying) return;
+                this.background.update(); this.player.update(this.keys, dt);
+                const now = Date.now();
+                if (this.keys[' '] && now - this.lastFireTime > CONFIG.PLAYER_FIRE_RATE) { this.fireBullet(); this.lastFireTime = now; }
+                if (now - this.lastSpawnTime > CONFIG.ENEMY_SPAWN_RATE / Math.pow(this.level, 0.4)) { this.spawnEnemy(); this.lastSpawnTime = now; }
+                [...this.enemies, ...this.bullets, ...this.particles].forEach(e => e.update(dt));
+                this.checkCollisions();
+                this.enemies = this.enemies.filter(e => !e.toRemove); this.bullets = this.bullets.filter(b => !b.toRemove); this.particles = this.particles.filter(p => !p.toRemove);
+                if (this.shakeTime > 0) this.shakeTime -= dt;
+                
+                if (this.score >= this.level * CONFIG.LEVEL_UP_SCORE) {
+                    if (this.level >= 10) {
+                        this.win();
+                    } else {
+                        this.level++;
+                        this.updateHUD();
+                    }
+                }
+            }
+            fireBullet() {
+                this.bullets.push(new Bullet(this.player.x + this.player.width / 2, this.player.y, -CONFIG.BULLET_SPEED));
+                this.bullets.push(new Bullet(this.player.x + this.player.width / 2, this.player.y, -CONFIG.BULLET_SPEED, -2));
+                this.bullets.push(new Bullet(this.player.x + this.player.width / 2, this.player.y, -CONFIG.BULLET_SPEED, 2));
+            }
+            spawnEnemy() { const x = Math.random() * (CONFIG.CANVAS_WIDTH - 40); this.enemies.push(new Enemy(x, -60, this.level)); }
+            checkCollisions() {
+                this.bullets.forEach(bullet => {
+                    this.enemies.forEach(enemy => {
+                        if (Utils.checkCollision(bullet, enemy)) {
+                            bullet.toRemove = true; enemy.health--;
+                            if (enemy.health <= 0) {
+                                enemy.toRemove = true; this.score += enemy.points;
+                                this.createExplosion(enemy.x + enemy.width/2, enemy.y + enemy.height/2, enemy.color);
+                                this.updateHUD(); this.triggerShake(5, 150);
+                            }
+                        }
+                    });
+                });
+                this.enemies.forEach(enemy => { if (Utils.checkCollision(enemy, this.player)) { enemy.toRemove = true; this.takeDamage(); } });
+            }
+            takeDamage() {
+                this.lives--; this.updateHUD(); this.createExplosion(this.player.x + this.player.width/2, this.player.y + this.player.height/2, '#fff');
+                this.triggerShake(15, 500); if (this.lives <= 0) this.gameOver();
+                else { this.player.x = CONFIG.CANVAS_WIDTH / 2 - 20; this.player.y = CONFIG.CANVAS_HEIGHT - 100; }
+            }
+            createExplosion(x, y, color) { for(let i = 0; i < CONFIG.PARTICLE_COUNT; i++) this.particles.push(new Particle(x, y, color)); }
+            updateHUD() {
+                document.getElementById('score-value').innerText = this.score; document.getElementById('level-value').innerText = this.level;
+                const livesContainer = document.getElementById('lives-container'); livesContainer.innerHTML = '';
+                for(let i = 0; i < this.lives; i++) { const life = document.createElement('div'); life.className = 'life-icon'; livesContainer.appendChild(life); }
+            }
+            gameOver() { this.isPlaying = false; this.isGameOver = true; document.getElementById('game-over').classList.remove('hidden'); document.getElementById('final-score').innerText = this.score; }
+            win() { this.isPlaying = false; this.isSuccess = true; document.getElementById('game-success').classList.remove('hidden'); document.getElementById('success-score').innerText = this.score; }
+            draw() {
+                this.ctx.save();
+                if (this.shakeTime > 0) this.ctx.translate((Math.random()-0.5)*this.shakeIntensity, (Math.random()-0.5)*this.shakeIntensity);
+                this.background.draw(this.ctx); if (this.player) this.player.draw(this.ctx);
+                [...this.enemies, ...this.bullets, ...this.particles].forEach(e => e.draw(this.ctx));
+                this.ctx.restore();
+            }
+            gameLoop() {
+                if (this.isGameOver || this.isSuccess) return; const now = performance.now(); const dt = this.lastTime ? now - this.lastTime : 16;
+                this.lastTime = now; this.update(dt); this.draw(); requestAnimationFrame(() => this.gameLoop());
+            }
+        }
+
+        window.onload = () => {
+            const game = new Game('game-canvas'); 
+            const gameOver = document.getElementById('game-over'); 
+            const gameSuccess = document.getElementById('game-success');
+            const restartButton = document.getElementById('restart-button');
+            const winRestartButton = document.getElementById('win-restart-button');
+            
+            game.start();
+            
+            restartButton.onclick = () => { gameOver.classList.add('hidden'); game.start(); };
+            winRestartButton.onclick = () => { gameSuccess.classList.add('hidden'); game.start(); };
+        };
+    </script>
+</body>
+</html>
